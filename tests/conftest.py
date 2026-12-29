@@ -14,6 +14,14 @@ def _isolated_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _isolated_marks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never let a test read or write the user's real delete marks."""
+    from ccsessions.core import marks
+
+    monkeypatch.setattr(marks, "MARKS_DIR", tmp_path / "delete-marks")
+
+
+@pytest.fixture(autouse=True)
 def _no_config_dir_override(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the developer's own CLAUDE_CONFIG_DIR out of the tests."""
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)

@@ -450,7 +450,8 @@ def test_long_names_fit_pane():
     asyncio.run(_exercise_long_names_fit())
 
 
-def _many_sessions(n: int, deleted: set[str]) -> list[Project]:
+def _many_sessions(n: int, deleted: set[str], marked: set[str] | None = None) -> list[Project]:
+    """`n` sessions in the first project; all marked for deletion unless `marked` says."""
     projects = _fake_projects()
     projects[0].sessions = [
         Session(
@@ -458,6 +459,7 @@ def _many_sessions(n: int, deleted: set[str]) -> list[Project]:
             jsonl_path=Path(f"/nonexistent/s{i}.jsonl"),
             project_path="/tmp/x",
             first_prompt=f"task {i}",
+            is_marked=marked is None or f"s{i}" in marked,
         )
         for i in range(n)
         if f"s{i}" not in deleted
@@ -468,7 +470,11 @@ def _many_sessions(n: int, deleted: set[str]) -> list[Project]:
 async def _exercise_range_selection() -> None:
     deleted: set[str] = set()
     with (
-        patch.object(appmod, "discover_projects", lambda **_kw: _many_sessions(8, deleted)),
+        patch.object(
+            appmod,
+            "discover_projects",
+            lambda **_kw: _many_sessions(8, deleted, marked={"s0", "s1", "s2", "s3", "s5"}),
+        ),
         patch.object(appmod, "delete_session", lambda s: deleted.add(s.session_id)),
     ):
         app = CCSessionsApp()
@@ -497,20 +503,22 @@ async def _exercise_range_selection() -> None:
             await pilot.pause()
             assert st._selected_rows == frozenset()
 
-            # bulk delete: one confirmation, then the cursor lands after the range
+            # bulk delete: one confirmation for the marked ones (s4 is not), then
+            # the cursor lands on the first row left after them
             await pilot.press("K", "K")  # rows 2..4, cursor on top
             await pilot.pause()
             assert st._selected_rows == frozenset({2, 3, 4}) and st.cursor_row == 2
             await pilot.press("d")
             await pilot.pause()
-            assert "Delete 3 sessions?" in str(app.screen.query_one("#dialog-message").render())
+            message = str(app.screen.query_one("#dialog-message").render())
+            assert "Delete 2 sessions?" in message and "1 not marked" in message
             await pilot.press("y")
             await app.workers.wait_for_complete()
             await pilot.pause()
-            assert deleted == {"s2", "s3", "s4"}
-            assert st.row_count == 5 and st._selected_rows == frozenset()
+            assert deleted == {"s2", "s3"}
+            assert st.row_count == 6 and st._selected_rows == frozenset()
             current = app._current_session()
-            assert current is not None and current.session_id == "s5"
+            assert current is not None and current.session_id == "s4"
 
 
 def test_range_selection_and_bulk_delete():
@@ -549,3 +557,52 @@ def test_successor_key():
     assert appmod.successor_key(old, 3, {"a", "b"}) == "b"
     assert appmod.successor_key(old, 1, {"x"}) is None
     assert appmod.successor_key(old, -1, {"a"}) is None
+
+
+async def _exercise_delete_needs_a_mark() -> None:
+    deleted: set[str] = set()
+    with (
+        patch.object(
+            appmod, "discover_projects", lambda **_kw: _many_sessions(4, deleted, marked={"s1"})
+        ),
+        patch.object(appmod, "delete_session", lambda s: deleted.add(s.session_id)),
+        patch.object(appmod, "delete_project", lambda p: deleted.add(str(p.encoded_dir))),
+    ):
+        app = CCSessionsApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            # a project with unmarked sessions cannot go either
+            await pilot.press("d")
+            await pilot.pause()
+            assert not isinstance(app.screen, appmod.ConfirmScreen)
+            assert "3 sessions in this project not marked" in str(
+                app.query_one("#status", Static).render()
+            )
+
+            await pilot.press("tab")  # s0, not marked
+            await pilot.press("d")
+            await pilot.pause()
+            assert not isinstance(app.screen, appmod.ConfirmScreen)
+            assert "press m to mark it first" in str(app.query_one("#status", Static).render())
+
+            # a range with nothing marked in it is refused as a whole
+            await pilot.press("j", "j", "v", "j")  # s2..s3
+            await pilot.pause()
+            await pilot.press("d")
+            await pilot.pause()
+            assert not isinstance(app.screen, appmod.ConfirmScreen)
+            assert "No selected session is marked" in str(
+                app.query_one("#status", Static).render()
+            )
+
+            await pilot.press("escape", "k", "k")  # s1, marked
+            await pilot.press("d", "y")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert deleted == {"s1"}
+
+
+def test_delete_needs_a_mark():
+    asyncio.run(_exercise_delete_needs_a_mark())

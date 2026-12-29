@@ -58,6 +58,7 @@ class Session:
     is_live: bool = False
     is_archived: bool = False  # .jsonl moved into the archived/ subdirectory
     is_missing: bool = False  # index entry exists but the file does not (e.g. another machine)
+    is_marked: bool = False  # tagged for deletion (see core.marks)
     tokens: TokenStats = field(default_factory=TokenStats)
 
     @property

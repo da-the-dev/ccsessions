@@ -4,6 +4,7 @@ import json
 import shutil
 from pathlib import Path
 
+from . import marks
 from .models import Project, Session
 from .paths import claude_config_dir
 
@@ -79,6 +80,10 @@ def delete_session(session: Session) -> None:
     if proj_dir.name == ARCHIVE_SUBDIR:
         proj_dir = proj_dir.parent
     _remove_index_entry(proj_dir, session.session_id)
+    try:
+        marks.set_mark(session.session_id, False)
+    except OSError:
+        pass  # the session is gone; a leftover mark matches nothing
 
 
 def archive_project(project: Project) -> Path:

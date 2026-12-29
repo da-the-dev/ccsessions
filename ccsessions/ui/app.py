@@ -29,6 +29,7 @@ from ..core.aliases import ProjectAliases
 from ..core.cache import TokenCache
 from ..core.discovery import discover_projects
 from ..core.export import MARKDOWN, RAW, ExportError, export_session
+from ..core.marks import set_mark
 from ..core.manage import (
     ManageError,
     archive_project,
@@ -738,6 +739,8 @@ class CCSessionsApp(App):
         Binding("a", "archive", "Archive"),
         Binding("a", "restore", "Restore"),
         Binding("d", "delete", "Delete"),
+        Binding("m", "toggle_mark", "Mark DEL"),
+        Binding("D", "delete_marked", "Delete marked", show=False),
         Binding("n", "rename", "Rename"),
         Binding("e", "export", "Export"),
         Binding("l", "watch", "Live doc"),
@@ -993,6 +996,7 @@ class CCSessionsApp(App):
             if q in s.display_title.lower()
             or q in s.first_prompt.lower()
             or q in s.session_id.lower()
+            or (s.is_marked and q == "del")
         ]
 
     def _update_filter_titles(self) -> None:
@@ -1127,6 +1131,9 @@ class CCSessionsApp(App):
             else:
                 desc_style = pal["text"]
             desc = Text(desc_raw, style=desc_style, no_wrap=True, overflow="ellipsis")
+            if s.is_marked:
+                tag = Text("DEL", style=f"bold reverse {pal['error']}")
+                desc = Text.assemble(tag, " ", desc, no_wrap=True, overflow="ellipsis")
             count_style = pal["muted"] if inactive else pal["number"]
             count = Text(str(s.message_count), style=count_style, justify="right")
             tok_style = pal["muted"] if inactive else pal["secondary"]
@@ -1795,6 +1802,38 @@ class CCSessionsApp(App):
         self._set_status(f"Session restored from archive: {s.display_title[:40]}")
         self.action_refresh()
 
+    def action_toggle_mark(self) -> None:
+        """Tag the session under the cursor, or the selected range, for deletion."""
+        if self._focus_on_projects():
+            return
+        current = self._current_session()
+        if current is None:
+            return
+        sessions = self._range_items("#sessions-table") or [current]
+        # a mixed range gets marked; only a fully marked one is cleared
+        mark = not all(s.is_marked for s in sessions)
+        for s in sessions:
+            try:
+                set_mark(s.session_id, mark)
+            except OSError as e:
+                self._set_status(f"Mark failed: {e}")
+                self.bell()
+                break
+            s.is_marked = mark
+        else:
+            verb = "marked for deletion" if mark else "unmarked"
+            self._set_status(f"{plural(len(sessions), 'session')} {verb}")
+        self._clear_ranges()
+        self._show_sessions_for(self.query_one("#projects-table", DataTable).cursor_row)
+
+    def action_delete_marked(self) -> None:
+        """Delete every marked session, in all projects, after one confirmation."""
+        marked = [s for p in self.projects for s in p.sessions if s.is_marked]
+        if not marked:
+            self._set_status("No sessions are marked (m marks one)")
+            return
+        self._delete_sessions(marked)
+
     def action_delete(self) -> None:
         if self._focus_on_projects():
             projects = self._range_items("#projects-table")
@@ -1806,6 +1845,14 @@ class CCSessionsApp(App):
                 return
             if p.has_live:
                 self._set_status("Project has a live session — not deleting")
+                self.bell()
+                return
+            unmarked = sum(1 for s in p.sessions if not s.is_marked)
+            if unmarked:
+                self._set_status(
+                    f"Not deleting — {plural(unmarked, 'session')} in this project"
+                    " not marked (m on Sessions marks them)"
+                )
                 self.bell()
                 return
             msg = (
@@ -1841,6 +1888,10 @@ class CCSessionsApp(App):
             self._set_status("Session is live — not deleting")
             self.bell()
             return
+        if not s.is_marked:
+            self._set_status("Not marked for deletion — press m to mark it first")
+            self.bell()
+            return
         what = (
             "the index entry (the file lives on another machine — it stays there)"
             if s.is_missing
@@ -1867,10 +1918,16 @@ class CCSessionsApp(App):
         self.push_screen(ConfirmScreen(msg), on_session_confirm)
 
     def _delete_projects(self, projects: list[Project]) -> None:
-        ok = [p for p in projects if not p.has_live]
-        live = len(projects) - len(ok)
+        # only marked sessions can be deleted, so a project only when all of them are
+        live = sum(1 for p in projects if p.has_live)
+        unmarked = sum(
+            1 for p in projects if not p.has_live and not all(s.is_marked for s in p.sessions)
+        )
+        ok = [p for p in projects if not p.has_live and all(s.is_marked for s in p.sessions)]
         if not ok:
-            self._set_status("Every selected project has a live session — not deleting")
+            self._set_status(
+                "No selected project has all its sessions marked (m) — not deleting"
+            )
             self.bell()
             return
         sessions = sum(len(p.sessions) for p in ok)
@@ -1879,10 +1936,18 @@ class CCSessionsApp(App):
             f" ({plural(sessions, 'session')})?\n"
             f"{bullet_list([p.display_name for p in ok])}\n"
             + (f"{live} with a live session will be skipped.\n" if live else "")
+            + (f"{unmarked} with unmarked sessions will be skipped.\n" if unmarked else "")
             + "\nIf ~/.claude is synced between machines,\n"
             "the deletion will propagate to all of them."
         )
-        skipped = f"{live} with a live session skipped" if live else ""
+        skipped = ", ".join(
+            part
+            for part in (
+                f"{live} with a live session skipped" if live else "",
+                f"{unmarked} with unmarked sessions skipped" if unmarked else "",
+            )
+            if part
+        )
 
         def on_confirm(confirmed: bool | None) -> None:
             if confirmed:
@@ -1891,20 +1956,34 @@ class CCSessionsApp(App):
         self.push_screen(ConfirmScreen(msg), on_confirm)
 
     def _delete_sessions(self, sessions: list[Session]) -> None:
-        ok = [s for s in sessions if not s.is_live]
-        live = len(sessions) - len(ok)
+        # only sessions marked for deletion (m) are ever deleted
+        live = sum(1 for s in sessions if s.is_live)
+        unmarked = sum(1 for s in sessions if not s.is_live and not s.is_marked)
+        ok = [s for s in sessions if s.is_marked and not s.is_live]
         if not ok:
-            self._set_status("Every selected session is live — not deleting")
+            self._set_status(
+                "Every selected session is live — not deleting"
+                if live == len(sessions)
+                else "No selected session is marked for deletion (m) — not deleting"
+            )
             self.bell()
             return
         msg = (
             f"Delete {plural(len(ok), 'session')}?\n"
             f"{bullet_list([s.display_title.replace(chr(10), ' ') for s in ok])}\n"
             + (f"{live} live will be skipped.\n" if live else "")
+            + (f"{unmarked} not marked will be skipped.\n" if unmarked else "")
             + "\nThis removes their transcripts and index entries.\n"
             "If ~/.claude is synced between machines, the change propagates."
         )
-        skipped = f"{live} live skipped" if live else ""
+        skipped = ", ".join(
+            part
+            for part in (
+                f"{live} live skipped" if live else "",
+                f"{unmarked} not marked skipped" if unmarked else "",
+            )
+            if part
+        )
 
         def on_confirm(confirmed: bool | None) -> None:
             if confirmed:

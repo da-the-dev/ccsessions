@@ -25,6 +25,11 @@ A fast terminal UI for browsing, previewing, resuming and managing
   layout with a full-width conversation pane:
 
   <img src="https://raw.githubusercontent.com/miskiewiczm/ccsessions/main/assets/ccsessions_halfscreen.png" alt="ccsessions in a half-screen terminal — stacked layout with a full-width conversation pane" width="70%">
+- **Delete marks** — `m` tags a session (or a selected range) with `DEL`, and
+  `D` deletes every tagged session after one confirmation. Only tagged sessions
+  can be deleted, and a project only once all its sessions are. Filter on `del` to
+  list them. The tags are files in `<config dir>/delete-marks/`, so other tools
+  can set them too
 - **Export** — write a whole session to Markdown (YAML front matter with
   session metadata, then the conversation — ready for Quarto/Pandoc) or copy
   the raw JSONL transcript verbatim; existing files are never overwritten
@@ -75,7 +80,9 @@ ccsessions
 | `Shift+↑/↓` / `K` / `J` | Extend a range; a plain move ends it |
 | `Esc` | Clear the range selection |
 | `a` | Archive ↔ restore session · archive ↔ restore project |
-| `d` | Delete session / project (with confirmation) |
+| `d` | Delete a session / project marked for deletion (with confirmation) |
+| `m` | Mark ↔ unmark the session (or a range) for deletion |
+| `D` | Delete every marked session |
 | `n` | Rename project (set a display alias) |
 | `e` | Export the session (Markdown or raw JSONL) |
 | `l` | Follow the session in a live Markdown document (`w` also works) |

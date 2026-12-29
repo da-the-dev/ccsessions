@@ -5,6 +5,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from . import marks
 from .cache import TokenCache
 from .live import get_live_session_ids
 from .manage import ARCHIVE_SUBDIR, PROJECTS_ARCHIVE_DIR
@@ -203,5 +204,9 @@ def discover_projects(
                 s.is_live = False
             archived.append(project)
         archived.sort(key=_latest_modified, reverse=True)
+    marked = marks.marked_ids()
+    for project in projects + archived:
+        for s in project.sessions:
+            s.is_marked = s.session_id in marked
     # archived projects always come after active ones
     return projects + archived
